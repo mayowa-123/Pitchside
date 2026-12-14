@@ -3415,6 +3415,8 @@ function filterExplore(val) {
 }
 
 function selExpCat(el, cat) {
+  window._activeExploreSource = 'category';
+  document.getElementById('explore-grid')?.classList.remove('fan-short-grid');
   document.querySelectorAll('#page-explore .pill').forEach(p => p.classList.remove('on'));
   el.classList.add('on');
   // Category pills filter videos only (official + fan + player) by competition
@@ -3459,10 +3461,12 @@ function selExpCat(el, cat) {
 /* ── Filter explore by source type: all / official / fan / player ── */
 function selExpType(btn, type) {
   window._exPage = 1;
+  window._activeExploreSource = type;
   document.querySelectorAll('#page-explore .pill').forEach(p => p.classList.remove('on'));
   btn.classList.add('on');
   const container = document.getElementById('explore-grid');
   if (!container) return;
+  container.classList.remove('fan-short-grid');
 
   if (type === 'all') {
     // ALL = videos (all types) + news articles interleaved
@@ -3482,7 +3486,9 @@ function selExpType(btn, type) {
     return;
   }
 
-  if (type === 'fan' || type === 'player') { _renderShortsTab(type); return; }
+  if (type === 'following' || type === 'friends') { _renderRelationshipFeed(type); return; }
+  if (type === 'fan') { _renderShortsTab('fan'); return; }
+  if (type === 'player') { _renderShortsTab(type); return; }
   container.innerHTML = VIDEOS.map(_videoToExploreCard).join('');
   requestAnimationFrame(() => _startScrollObserver());
 }
@@ -8247,6 +8253,7 @@ async function loadUserSocialGraph(userId) {
       }
       console.log('👥 Social graph updated');
       updateFollowUI();
+      if (window._activeExploreSource === 'following' || window._activeExploreSource === 'friends') _renderRelationshipFeed(window._activeExploreSource);
     }
   );
   appState.unsubscribers.push(followingUnsub);
@@ -8257,7 +8264,7 @@ async function loadUserSocialGraph(userId) {
   const { query, where, limit } = fsApi;
   const followersUnsub = onSnapshot(
     query(collection(db, 'userFollowing'), where('following', 'array-contains', userId), limit(500)),
-    snap => { appState.followers = snap.docs.map(d => d.id); updateFollowUI(); },
+    snap => { appState.followers = snap.docs.map(d => d.id); updateFollowUI(); if (window._activeExploreSource === 'friends') _renderRelationshipFeed('friends'); },
     err => console.warn('[Follow] followers listener error:', err)
   );
   appState.unsubscribers.push(followersUnsub);
@@ -10799,6 +10806,87 @@ function psInitExploreAutoplay() {
   document.querySelectorAll('#explore-grid .vcard[data-videoid]').forEach(c => _exAutoObs.observe(c));
 }
 
+/* Relationship tabs only render fan posts from the signed-in user's social graph. */
+async function _renderRelationshipFeed(type) {
+  const container = document.getElementById('explore-grid');
+  if (!container) return;
+  container.classList.add('fan-short-grid');
+  const user = window._psCurrentUser;
+  if (!user?.uid) {
+    container.innerHTML = `<div class="fan-short-empty">Sign in to see videos from people you follow.<button onclick="psRequireLogin('Sign in to see Following and Friends videos')">Sign in</button></div>`;
+    return;
+  }
+  const following = [...new Set((appState.following || []).filter(Boolean))];
+  const followers = [...new Set((appState.followers || []).filter(Boolean))];
+  const friendIds = following.filter(id => followers.includes(id));
+  const visibleIds = type === 'following' ? following : friendIds;
+  container.innerHTML = '<div class="fan-short-empty">Loading posts from your network…</div>';
+  let posts = [];
+  const fs = window._psFs, db = window._psDb;
+  try {
+    if (visibleIds.length && fs?.getDocs && fs?.query && fs?.where && fs?.limit) {
+      // Query Firestore by creator, never by the entire public highlights pool.
+      // Firestore `in` accepts at most 30 IDs per query; split larger graphs.
+      const batches = [];
+      for (let i = 0; i < visibleIds.length; i += 30) batches.push(visibleIds.slice(i, i + 30));
+      const snaps = await Promise.all(batches.map(ids =>
+        fs.getDocs(fs.query(fs.collection(db, 'posts'), fs.where('userId', 'in', ids), fs.limit(100)))
+      ));
+      const byId = new Map();
+      snaps.forEach(snap => snap.docs.forEach(doc => byId.set(doc.id, _psPostDocToVideo(doc))));
+      posts = [...byId.values()];
+    }
+  } catch (error) {
+    console.warn('[Explore] relationship post query failed; using already-loaded network posts only:', error);
+    posts = VIDEOS.filter(v => v.userPost && !v.playerPost && v.userId && visibleIds.includes(v.userId));
+  }
+  if (window._activeExploreSource !== type) return;
+  posts = posts.filter(v => v.userPost && !v.playerPost && v.userId && visibleIds.includes(v.userId))
+    .sort((a, b) => (b._ts || 0) - (a._ts || 0));
+  if (posts.length) {
+    container.innerHTML = posts.map(_videoToExploreCard).join('');
+    requestAnimationFrame(() => _startScrollObserver());
+    return;
+  }
+  if (type === 'following') {
+    container.innerHTML = `<div class="fan-short-empty"><div style="font-size:32px;margin-bottom:8px;">👣</div>No videos from people you follow yet. Follow fans to see their Shorts here.</div>`;
+    return;
+  }
+  // If there are no mutual follows, offer people who already follow the user
+  // so a follow-back immediately makes them a Friend.
+  const suggestions = followers.filter(id => id !== user.uid && !following.includes(id));
+  if (!suggestions.length) {
+    container.innerHTML = `<div class="fan-short-empty"><div style="font-size:32px;margin-bottom:8px;">🤝</div>No Friends yet. When someone follows you, you can follow them back here.</div>`;
+    return;
+  }
+  container.innerHTML = '<div class="fan-short-empty" style="grid-column:1/-1;">No mutual follows yet — follow back a fan to make a Friend.</div><div class="friend-suggestions" style="grid-column:1/-1;"><div class="friend-suggestions-title">People following you</div><div class="friend-suggestions-grid" id="friend-suggestions-grid">Loading fans…</div></div>';
+  if (!fs || !db || !fs.getDoc) return;
+  const profiles = await Promise.all(suggestions.map(async id => {
+    try {
+      const snap = await fs.getDoc(fs.doc(db, 'userProfiles', id));
+      return { id, ...(snap.exists() ? snap.data() : {}) };
+    } catch (e) { return { id }; }
+  }));
+  if (window._activeExploreSource !== 'friends') return;
+  const grid = document.getElementById('friend-suggestions-grid');
+  if (!grid) return;
+  grid.innerHTML = profiles.map(p => {
+    const name = _h(p.name || p.displayName || p.username || 'PitchSide fan');
+    const avatar = p.avatar || p.photoURL || p.photoUrl || '';
+    const avatarHtml = avatar ? `<img src="${_h(avatar)}" alt="" loading="lazy">` : `<span>${_h(_ffAvatarInitial(name))}</span>`;
+    return `<article class="friend-suggestion"><div class="friend-suggestion-avatar">${avatarHtml}</div><div class="friend-suggestion-name">${name}</div><button onclick="_followBackFromFriends('${_h(user.uid)}','${_h(p.id)}',this)">Follow back</button></article>`;
+  }).join('');
+}
+
+async function _followBackFromFriends(currentUserId, targetUserId, button) {
+  if (button) { button.disabled = true; button.textContent = 'Following…'; }
+  const result = await toggleFollowUser(currentUserId, targetUserId);
+  if (result) {
+    showToast('Followed back — their videos will appear in Friends');
+    _renderRelationshipFeed('friends');
+  } else if (button) { button.disabled = false; button.textContent = 'Follow back'; }
+}
+
 /* ── Fan shorts: tall swipe-left cards for fan + player posts ── */
 function _fsCard(v) {
   const t = v.thumbnail || '';
@@ -10824,10 +10912,11 @@ function _renderShortsTab(type) {
   if (!container) return;
   if (type === 'fan') {
     const fans = VIDEOS.filter(v => v.userPost && !v.playerPost).sort((a, b) => (b._ts || 0) - (a._ts || 0));
+    container.classList.add('fan-short-grid');
     if (!fans.length) {
-      container.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text3);"><div style="font-size:40px;margin-bottom:12px;">👥</div>No fan posts yet. Be the first to post!</div>' + _exFooterHtml();
+      container.innerHTML = '<div class="fan-short-empty"><div style="font-size:36px;margin-bottom:10px;">⚽</div>No Fan Shorts yet. Be the first to share a football moment.</div>';
     } else {
-      container.innerHTML = _exBuildPage(fans.map(_videoToExploreCard), []);
+      container.innerHTML = fans.map(_videoToExploreCard).join('');
     }
     requestAnimationFrame(() => _startScrollObserver());
     return;
