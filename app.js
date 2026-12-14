@@ -10810,17 +10810,16 @@ function psInitExploreAutoplay() {
 async function _renderRelationshipFeed(type) {
   const container = document.getElementById('explore-grid');
   if (!container) return;
-  container.classList.add('fan-short-grid');
   const user = window._psCurrentUser;
   if (!user?.uid) {
-    container.innerHTML = `<div class="fan-short-empty">Sign in to see videos from people you follow.<button onclick="psRequireLogin('Sign in to see Following and Friends videos')">Sign in</button></div>`;
+    container.innerHTML = `<p class="relationship-empty">Sign in to see videos from people you follow. <button onclick="psRequireLogin('Sign in to see Following and Friends videos')">Sign in</button></p>`;
     return;
   }
   const following = [...new Set((appState.following || []).filter(Boolean))];
   const followers = [...new Set((appState.followers || []).filter(Boolean))];
   const friendIds = following.filter(id => followers.includes(id));
   const visibleIds = type === 'following' ? following : friendIds;
-  container.innerHTML = '<div class="fan-short-empty">Loading posts from your network…</div>';
+  container.innerHTML = '<p class="relationship-empty">Loading posts from your network…</p>';
   let posts = [];
   const fs = window._psFs, db = window._psDb;
   try {
@@ -10849,17 +10848,17 @@ async function _renderRelationshipFeed(type) {
     return;
   }
   if (type === 'following') {
-    container.innerHTML = `<div class="fan-short-empty"><div style="font-size:32px;margin-bottom:8px;">👣</div>No videos from people you follow yet. Follow fans to see their Shorts here.</div>`;
+    container.innerHTML = `<p class="relationship-empty">No videos from people you follow yet. Follow fans to see their Shorts here.</p>`;
     return;
   }
   // If there are no mutual follows, offer people who already follow the user
   // so a follow-back immediately makes them a Friend.
   const suggestions = followers.filter(id => id !== user.uid && !following.includes(id));
   if (!suggestions.length) {
-    container.innerHTML = `<div class="fan-short-empty"><div style="font-size:32px;margin-bottom:8px;">🤝</div>No Friends yet. When someone follows you, you can follow them back here.</div>`;
+    container.innerHTML = `<p class="relationship-empty">No mutual follows yet. When someone follows you, follow them back to make a Friend.</p>`;
     return;
   }
-  container.innerHTML = '<div class="fan-short-empty" style="grid-column:1/-1;">No mutual follows yet — follow back a fan to make a Friend.</div><div class="friend-suggestions" style="grid-column:1/-1;"><div class="friend-suggestions-title">People following you</div><div class="friend-suggestions-grid" id="friend-suggestions-grid">Loading fans…</div></div>';
+  container.innerHTML = '<p class="relationship-empty">No mutual follows yet — follow someone back to make a Friend.</p><section class="friend-suggestions"><div class="friend-suggestions-title">People following you</div><div class="friend-suggestions-list" id="friend-suggestions-list">Loading…</div></section>';
   if (!fs || !db || !fs.getDoc) return;
   const profiles = await Promise.all(suggestions.map(async id => {
     try {
@@ -10868,13 +10867,13 @@ async function _renderRelationshipFeed(type) {
     } catch (e) { return { id }; }
   }));
   if (window._activeExploreSource !== 'friends') return;
-  const grid = document.getElementById('friend-suggestions-grid');
-  if (!grid) return;
-  grid.innerHTML = profiles.map(p => {
+  const list = document.getElementById('friend-suggestions-list');
+  if (!list) return;
+  list.innerHTML = profiles.map(p => {
     const name = _h(p.name || p.displayName || p.username || 'PitchSide fan');
     const avatar = p.avatar || p.photoURL || p.photoUrl || '';
     const avatarHtml = avatar ? `<img src="${_h(avatar)}" alt="" loading="lazy">` : `<span>${_h(_ffAvatarInitial(name))}</span>`;
-    return `<article class="friend-suggestion"><div class="friend-suggestion-avatar">${avatarHtml}</div><div class="friend-suggestion-name">${name}</div><button onclick="_followBackFromFriends('${_h(user.uid)}','${_h(p.id)}',this)">Follow back</button></article>`;
+    return `<div class="friend-suggestion"><div class="friend-suggestion-avatar">${avatarHtml}</div><span class="friend-suggestion-name">${name}</span><button onclick="_followBackFromFriends('${_h(user.uid)}','${_h(p.id)}',this)">Follow back</button></div>`;
   }).join('');
 }
 
@@ -10912,11 +10911,10 @@ function _renderShortsTab(type) {
   if (!container) return;
   if (type === 'fan') {
     const fans = VIDEOS.filter(v => v.userPost && !v.playerPost).sort((a, b) => (b._ts || 0) - (a._ts || 0));
-    container.classList.add('fan-short-grid');
     if (!fans.length) {
-      container.innerHTML = '<div class="fan-short-empty"><div style="font-size:36px;margin-bottom:10px;">⚽</div>No Fan Shorts yet. Be the first to share a football moment.</div>';
+      container.innerHTML = '<p class="relationship-empty">No Fan Shorts yet. Be the first to share a football moment.</p>';
     } else {
-      container.innerHTML = fans.map(_videoToExploreCard).join('');
+      container.innerHTML = _exBuildPage(fans.map(_videoToExploreCard), []);
     }
     requestAnimationFrame(() => _startScrollObserver());
     return;
