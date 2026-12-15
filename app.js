@@ -7128,7 +7128,6 @@ function _renderMyVideosList(body, myVids) {
             onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
            <div class="mv-thumb-ph" style="display:none;">⚽</div>`
         : `<div class="mv-thumb-ph">⚽</div>`}
-      <div class="mv-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
       <div class="mv-info">
         <div class="mv-vtitle">${_h(v.title)}</div>
         <div class="mv-meta"><span>${_h(v.date || '')}</span><span>♥ ${formatCount(psLikeCount(v))}</span><span>◌ ${formatCount(_psVideoCommentCount(v))}</span></div>
