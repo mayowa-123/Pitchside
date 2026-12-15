@@ -7086,7 +7086,7 @@ function _renderMyVideos() {
       _psMyPostCount = firebaseVids.length;
       updateProfileStats();
 
-      const myVids = firebaseVids; // only what is really saved in your account
+      const myVids = firebaseVids.filter(v => v.mediaType !== 'image' && v.isImage !== true);
       window._mvCurrentList = myVids;
       _renderMyVideosList(body, myVids);
 
@@ -7095,6 +7095,7 @@ function _renderMyVideos() {
       console.error('Firebase My Videos error:', err);
       const myVids = VIDEOS.filter(v =>
         v.userPost && (v.userId === currentUid || !currentUid)
+          && v.mediaType !== 'image' && v.isImage !== true
       );
       window._mvCurrentList = myVids;
       _renderMyVideosList(body, myVids);
@@ -7118,15 +7119,16 @@ function _renderMyVideosList(body, myVids) {
   }
 
   body.innerHTML = myVids.map((v, idx) => `
-    <article class="mv-card" onclick="event.stopPropagation(); openMyVideoPlayer(${idx})">
+    <article class="mv-card" role="button" tabindex="0" aria-label="Play ${_h(v.title || 'video')}" onclick="event.stopPropagation(); openMyVideoPlayer(${idx})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openMyVideoPlayer(${idx})}">
       <button class="mv-more-btn" aria-label="Video actions" title="Video actions" onclick="event.stopPropagation(); _psOpenMyVideoActions('${_h(String(v.id))}')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>
       </button>
       ${v.thumbnail
-        ? `<img class="mv-thumb" src="${_h(v.thumbnail)}" alt="${_h(v.title)}" loading="lazy"
+        ? `<img class="mv-thumb" src="${_h(v.thumbnail)}" alt="" loading="lazy" decoding="async"
             onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
            <div class="mv-thumb-ph" style="display:none;">⚽</div>`
         : `<div class="mv-thumb-ph">⚽</div>`}
+      <div class="mv-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
       <div class="mv-info">
         <div class="mv-vtitle">${_h(v.title)}</div>
         <div class="mv-meta"><span>${_h(v.date || '')}</span><span>♥ ${formatCount(psLikeCount(v))}</span><span>◌ ${formatCount(_psVideoCommentCount(v))}</span></div>
@@ -9133,9 +9135,10 @@ window.openMyVideoPlayer = function(idx) {
   const list = window._mvCurrentList || [];
   const v = list[idx];
   if (v) {
+    try { _exAutoStop(); } catch (e) {}
     const modal = document.getElementById('my-videos-overlay');
     if (modal) modal.classList.remove('open');
-    _ffRouteToPlayer(v);
+    openFanFeedOverlay(v.id, list);
   }
 };
 
@@ -9317,7 +9320,7 @@ function _ffShowVideoRetry(videoEl, url) {
   slide.appendChild(overlay);
 }
 
-function openFanFeedOverlay(startVideoId) {
+function openFanFeedOverlay(startVideoId, postsOverride) {
   const container = document.getElementById('fanfeed-container');
   const slidesEl = document.getElementById('fanfeed-slides');
   if (!container || !slidesEl) return;
@@ -9333,13 +9336,15 @@ function openFanFeedOverlay(startVideoId) {
     _loadHlsJs().catch(() => {}); // failure here just means the normal per-video path retries it
   }
 
-  const posts = (typeof VIDEOS !== 'undefined' ? VIDEOS : []).filter(
+  const feedSource = Array.isArray(postsOverride) ? postsOverride : (typeof VIDEOS !== 'undefined' ? VIDEOS : []);
+  const posts = feedSource.filter(
     v => v.userPost && !v.playerPost
       && ((v.mediaType === 'image' || v.isImage) ? !!(v.src || v.thumbnail || v.embedUrl) : !!_ffGetVideoSrc(v))
       && !(appState.blockedUsers || []).includes(v.userId || v.uid)
       && !_psHiddenPosts().includes(String(v.id))
   );
 
+  window._ffMyVideosMode = Array.isArray(postsOverride);
   if (!posts.length) {
     slidesEl.innerHTML = `<div class="ff-empty">
       <div style="font-size:48px;">⚽</div>
@@ -9349,8 +9354,8 @@ function openFanFeedOverlay(startVideoId) {
   } else {
     _ffCurrentPosts = posts;
     slidesEl.querySelectorAll('video').forEach(v => { try { v.pause(); } catch (e) {} _ffReleaseVideoMemory(v); });
-    const shuffled = _ffShuffle(posts);
-    slidesEl.innerHTML = shuffled.map(v => _ffRenderSlide(v)).join('');
+    const orderedPosts = Array.isArray(postsOverride) ? posts : _ffShuffle(posts);
+    slidesEl.innerHTML = orderedPosts.map(v => _ffRenderSlide(v)).join('');
     _ffWireNewSlides();
 
     // Start real Firestore listeners for every video shown, so likes/comments/
@@ -9510,6 +9515,7 @@ function closeFanFeedOverlay() {
   _ffSetChromeHidden(false);
   document.querySelectorAll('#fanfeed-slides video').forEach(v => { v.pause(); _ffReleaseVideoMemory(v); });
   if (_ffObserver) { _ffObserver.disconnect(); _ffObserver = null; }
+  window._ffMyVideosMode = false;
 }
 
 function _ffAvatarInitial(name) {
@@ -9929,7 +9935,7 @@ function _ffShuffle(arr) {
 }
 
 function _ffExtendFeedLoop() {
-  if (_ffExtending || !_ffCurrentPosts.length) return;
+  if (window._ffMyVideosMode || _ffExtending || !_ffCurrentPosts.length) return;
   _ffExtending = true;
   const slidesEl = document.getElementById('fanfeed-slides');
   if (slidesEl) {
