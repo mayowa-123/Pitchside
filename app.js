@@ -1323,7 +1323,8 @@ function activateFirebaseListener() {
   console.log('[PitchSide] 🔥 Activating Firebase real-time listeners…');
   showFirebaseFetchingState();
 
-  const { collection, query, orderBy, limit, onSnapshot } = fsApi;
+  const { collection, query, orderBy, limit, onSnapshot, getDocs, startAfter } = fsApi;
+  const POSTS_PAGE_SIZE = 24;
 
   // ── Listener 1: highlights (YouTube bot videos) ──
   const q = query(
@@ -1336,11 +1337,16 @@ function activateFirebaseListener() {
   const qPosts = query(
     collection(db, 'posts'),
     orderBy('createdAt', 'desc'),
-    limit(100)
+    limit(POSTS_PAGE_SIZE)
   );
 
   let _firebaseHighlights = [];
   let _firebasePosts = [];
+  let _firebasePostFirstPage = [];
+  let _firebasePostOlderPages = [];
+  let _postsPageCursor = null;
+  let _hasMorePostPages = true;
+  let _loadMorePostsPromise = null;
 
   let _mergeDebounce = null;
   let _firstMergeDone = false;
@@ -1390,6 +1396,32 @@ function activateFirebaseListener() {
     }, 300); // wait 300ms to batch rapid Firebase calls
   }
 
+  window._psLoadMorePosts = async function() {
+    if (_loadMorePostsPromise) return _loadMorePostsPromise;
+    if (!_hasMorePostPages || !_postsPageCursor || !getDocs || !startAfter) {
+      return { items: [], hasMore: false };
+    }
+    _loadMorePostsPromise = (async () => {
+      const nextQuery = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), startAfter(_postsPageCursor), limit(POSTS_PAGE_SIZE));
+      const page = await getDocs(nextQuery);
+      const docs = page.docs || [];
+      if (docs.length) _postsPageCursor = docs[docs.length - 1];
+      if (docs.length < POSTS_PAGE_SIZE) _hasMorePostPages = false;
+      const existing = new Set([..._firebasePostFirstPage, ..._firebasePostOlderPages].map(v => String(v.id)));
+      const added = docs.map(_psPostDocToVideo).filter(v => !existing.has(String(v.id)));
+      _firebasePostOlderPages.push(...added);
+      _firebasePosts = [..._firebasePostFirstPage, ..._firebasePostOlderPages];
+      added.forEach(v => {
+        if (!window._hlVideoMap) window._hlVideoMap = {};
+        window._hlVideoMap[String(v.id)] = v;
+      });
+      if (added.length) _mergeAndRefresh();
+      return { items: added, hasMore: _hasMorePostPages };
+    })();
+    try { return await _loadMorePostsPromise; }
+    finally { _loadMorePostsPromise = null; }
+  };
+
   // Subscribe to highlights
   _firestoreUnsubscribe = onSnapshot(q,
     (snapshot) => {
@@ -1407,35 +1439,12 @@ function activateFirebaseListener() {
   const _postsUnsub = onSnapshot(qPosts,
     (snapshot) => {
       console.log('[PitchSide] 🔥 posts snapshot —', snapshot.docs.length, 'docs');
-      _firebasePosts = snapshot.docs.map(doc => {
-        const d = doc.data();
-        return {
-          id:        'fs_' + doc.id,
-          firestoreId: doc.id,
-          title:     d.title     || 'My PitchSide Moment',
-          src:       d.mediaUrl  || d.src || d.embedUrl || '',
-          embedUrl:  d.mediaUrl  || d.embedUrl || d.src || '',
-          embed:     '',
-          thumbnail: d.thumbnail || d.mediaUrl || d.src || '',
-          mediaType: d.mediaType || 'video',
-          isImage:   d.mediaType === 'image',
-          userPost:  true,
-          playerPost: d.playerPost || false,
-          poster:    d.poster    || d.userName || 'PitchSide User',
-          userId:    d.userId    || '',
-          userName:  d.userName  || '',
-          posterAvatar: d.posterAvatar || '',
-          cat:       d.cat       || 'Trending',
-          likes:     d.likes     || 0,
-          comments:  d.comments  || 0,
-          music:     d.music     || null,
-          taggedMatch: d.taggedMatch || null,
-          createdAt: d.createdAt?.toDate?.() || new Date(),
-          date:      d.createdAt?.toDate?.()
-            ? d.createdAt.toDate().toLocaleDateString('en-GB', {day:'numeric',month:'short',year:'numeric'})
-            : new Date().toLocaleDateString('en-GB', {day:'numeric',month:'short',year:'numeric'}),
-        };
-      });
+      _firebasePostFirstPage = snapshot.docs.map(_psPostDocToVideo);
+      const firstIds = new Set(_firebasePostFirstPage.map(v => String(v.id)));
+      _firebasePostOlderPages = _firebasePostOlderPages.filter(v => !firstIds.has(String(v.id)));
+      _firebasePosts = [..._firebasePostFirstPage, ..._firebasePostOlderPages];
+      if (!_firebasePostOlderPages.length) _postsPageCursor = snapshot.docs[snapshot.docs.length - 1] || null;
+      if (!_firebasePostOlderPages.length) _hasMorePostPages = snapshot.docs.length === POSTS_PAGE_SIZE;
       _mergeAndRefresh();
     },
     (err) => {
@@ -7060,6 +7069,12 @@ function closeMyVideos() {
   if (overlay) overlay.classList.remove('open');
 }
 
+const _MV_PAGE_SIZE = 24;
+let _mvPageCursor = null;
+let _mvHasMorePages = false;
+let _mvPagePromise = null;
+let _mvPageUid = '';
+
 function _renderMyVideos() {
   const body = document.getElementById('mv-body');
   if (!body) return;
@@ -7076,11 +7091,16 @@ function _renderMyVideos() {
   const db    = window._psDb;
 
   if (fsApi && db && currentUid) {
-    const { collection, query, where, getDocs } = fsApi;
+    const { collection, query, where, orderBy, limit, getDocs } = fsApi;
+    _mvPageUid = currentUid;
+    _mvPageCursor = null;
+    _mvHasMorePages = false;
     getDocs(
-      query(collection(db, 'posts'), where('userId', '==', currentUid))
+      query(collection(db, 'posts'), where('userId', '==', currentUid), orderBy('createdAt', 'desc'), limit(_MV_PAGE_SIZE))
     ).then(snap => {
-      const firebaseVids = snap.docs.map(_psPostDocToVideo).sort((a, b) => (b._ts || 0) - (a._ts || 0));
+      const firebaseVids = snap.docs.map(_psPostDocToVideo);
+      _mvPageCursor = snap.docs[snap.docs.length - 1] || null;
+      _mvHasMorePages = snap.docs.length === _MV_PAGE_SIZE;
       if (!window._hlVideoMap) window._hlVideoMap = {};
       firebaseVids.forEach(v => { window._hlVideoMap[String(v.id)] = v; });
       _psMyPostCount = firebaseVids.length;
@@ -7134,6 +7154,32 @@ function _renderMyVideosList(body, myVids) {
       </div>
     </article>`).join('');
 }
+
+window._psLoadMoreMyVideos = async function() {
+  if (_mvPagePromise) return _mvPagePromise;
+  const fsApi = window._psFs, db = window._psDb;
+  const uid = window._psAuth?.currentUser?.uid || '';
+  if (!fsApi || !db || !uid || uid !== _mvPageUid || !_mvHasMorePages || !_mvPageCursor) {
+    return { items: [], hasMore: false };
+  }
+  const { collection, query, where, orderBy, limit, startAfter, getDocs } = fsApi;
+  _mvPagePromise = (async () => {
+    const snap = await getDocs(query(collection(db, 'posts'), where('userId', '==', uid), orderBy('createdAt', 'desc'), startAfter(_mvPageCursor), limit(_MV_PAGE_SIZE)));
+    const docs = snap.docs || [];
+    if (docs.length) _mvPageCursor = docs[docs.length - 1];
+    if (docs.length < _MV_PAGE_SIZE) _mvHasMorePages = false;
+    const existing = new Set((window._mvCurrentList || []).map(v => String(v.id)));
+    const added = docs.map(_psPostDocToVideo).filter(v => v.mediaType !== 'image' && v.isImage !== true && !existing.has(String(v.id)));
+    window._mvCurrentList = [...(window._mvCurrentList || []), ...added];
+    if (!window._hlVideoMap) window._hlVideoMap = {};
+    added.forEach(v => { window._hlVideoMap[String(v.id)] = v; });
+    _psMyPostCount += docs.length;
+    updateProfileStats();
+    return { items: added, hasMore: _mvHasMorePages };
+  })();
+  try { return await _mvPagePromise; }
+  finally { _mvPagePromise = null; }
+};
 
 function _psVideoCommentCount(v) {
   const m = appState.videoMetrics[String(v.id)] || {};
@@ -9344,6 +9390,10 @@ function openFanFeedOverlay(startVideoId, postsOverride) {
   );
 
   window._ffMyVideosMode = Array.isArray(postsOverride);
+  window._ffMorePageLoader = window._ffMyVideosMode ? window._psLoadMoreMyVideos : window._psLoadMorePosts;
+  window._ffPageRequestPending = false;
+  window._ffFeedEnded = false;
+  window._ffPageRetrying = false;
   if (!posts.length) {
     slidesEl.innerHTML = `<div class="ff-empty">
       <div style="font-size:48px;">⚽</div>
@@ -9823,6 +9873,10 @@ function setupFanFeedObserver() {
       const video = entry.target.querySelector('video.ff-video');
       const videoBg = entry.target.querySelector('video.ff-video-bg');
       if (!video) {
+        if (entry.target.classList.contains('ff-page-loader')) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.5) _ffLoadNextPage();
+          return;
+        }
         // photo post: nothing to play — just track position, and move on after 5s if auto-swipe is on
         clearTimeout(entry.target._ffImgT);
         if (entry.target.querySelector('img.ff-image') && entry.isIntersecting && entry.intersectionRatio >= 0.6) {
@@ -9933,31 +9987,77 @@ function _ffShuffle(arr) {
   return a;
 }
 
-function _ffExtendFeedLoop() {
-  if (window._ffMyVideosMode || _ffExtending || !_ffCurrentPosts.length) return;
-  _ffExtending = true;
+function _ffPaginationSlide(kind, message) {
+  const controls = kind === 'loading'
+    ? '<div class="ff-two-dots" aria-label="Loading more videos"><i></i><i></i></div>'
+    : kind === 'error'
+      ? `<button class="ff-page-retry" onclick="_ffRetryFeedPage()">Try again</button>`
+      : '';
+  return `<div class="ff-slide ff-page-loader" data-page-state="${kind}" style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;background:#050805;color:#fff;text-align:center;padding:28px;">
+    ${controls}<div class="ff-page-message">${message}</div></div>`;
+}
+
+function _ffAppendPageLoader() {
   const slidesEl = document.getElementById('fanfeed-slides');
-  if (slidesEl) {
-    let html = '';
-    // First time looping back to the start: show a brief "caught up" slide
-    // instead of silently repeating — same idea as TikTok/Instagram do once
-    // you've genuinely seen everything currently posted.
-    if (!_ffHasShownCaughtUp) {
-      _ffHasShownCaughtUp = true;
-      html += `
-        <div class="ff-slide" data-caught-up="1" style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;background:#0a0a0a;color:#fff;text-align:center;padding:32px;">
-          <div style="font-size:48px;margin-bottom:16px;">🎉</div>
-          <div style="font-size:20px;font-weight:700;margin-bottom:8px;">You're all caught up!</div>
-          <div style="font-size:14px;color:rgba(255,255,255,0.6);">You've seen every fan post — replaying from the top</div>
-        </div>`;
-    }
-    html += _ffShuffle(_ffCurrentPosts).map(v => _ffRenderSlide(v)).join('');
-    slidesEl.insertAdjacentHTML('beforeend', html);
-    _ffCurrentPosts.forEach(v => _ffSubscribeMetrics(v.id));
+  if (slidesEl && !slidesEl.querySelector('.ff-page-loader')) {
+    slidesEl.insertAdjacentHTML('beforeend', _ffPaginationSlide('loading', 'Loading more videos'));
     _ffWireNewSlides();
-    _ffSyncFollowBadges();
   }
-  setTimeout(() => { _ffExtending = false; }, 500);
+}
+
+async function _ffLoadNextPage() {
+  if (window._ffPageRequestPending || window._ffFeedEnded || typeof window._ffMorePageLoader !== 'function') return;
+  window._ffPageRequestPending = true;
+  const loader = document.querySelector('#fanfeed-slides .ff-page-loader');
+  if (loader) { loader.dataset.pageState = 'loading'; loader.innerHTML = '<div class="ff-two-dots" aria-label="Loading more videos"><i></i><i></i></div><div class="ff-page-message">Loading more videos</div>'; }
+  try {
+    let result, usable = [];
+    do {
+      result = await window._ffMorePageLoader();
+      usable = (result.items || []).filter(v => v && !v.playerPost && !_psHiddenPosts().includes(String(v.id)) && !(appState.blockedUsers || []).includes(v.userId || v.uid) && ((v.mediaType === 'image' || v.isImage) ? !!(v.src || v.thumbnail || v.embedUrl) : !!_ffGetVideoSrc(v)));
+    } while (!usable.length && result.hasMore);
+
+    if (usable.length) {
+      _ffCurrentPosts = [..._ffCurrentPosts, ...usable];
+      const slidesEl = document.getElementById('fanfeed-slides');
+      if (loader) loader.remove();
+      if (slidesEl) slidesEl.insertAdjacentHTML('beforeend', usable.map(v => _ffRenderSlide(v)).join(''));
+      usable.forEach(v => _ffSubscribeMetrics(v.id));
+      _ffWireNewSlides();
+      _ffSyncFollowBadges();
+      if (!result.hasMore) {
+        window._ffFeedEnded = true;
+        const finalSlides = document.getElementById('fanfeed-slides');
+        if (finalSlides) finalSlides.insertAdjacentHTML('beforeend', _ffPaginationSlide('end', window._ffMyVideosMode ? "You've reached the end of your videos" : "You're all caught up — no more fan videos"));
+        _ffWireNewSlides();
+      }
+    } else {
+      window._ffFeedEnded = true;
+      if (loader) {
+        loader.classList.remove('ff-page-loader');
+        loader.dataset.pageState = 'end';
+        loader.innerHTML = `<div class="ff-page-message">${window._ffMyVideosMode ? "You've reached the end of your videos" : "You're all caught up — no more fan videos"}</div>`;
+      }
+    }
+  } catch (error) {
+    console.error('[FanFeed] next page failed:', error);
+    const currentLoader = document.querySelector('#fanfeed-slides .ff-page-loader');
+    if (currentLoader) {
+      currentLoader.dataset.pageState = 'error';
+      currentLoader.innerHTML = '<div class="ff-page-message">Your connection is slow. Tap to retry.</div><button class="ff-page-retry" onclick="_ffRetryFeedPage()">Try again</button>';
+    }
+  } finally {
+    window._ffPageRequestPending = false;
+  }
+}
+
+function _ffRetryFeedPage() { _ffLoadNextPage(); }
+
+function _ffExtendFeedLoop() {
+  if (_ffExtending || window._ffFeedEnded) return;
+  _ffExtending = true;
+  _ffAppendPageLoader();
+  setTimeout(() => { _ffExtending = false; }, 200);
 }
 
 function _ffToggleMute() {

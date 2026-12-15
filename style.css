@@ -3882,3 +3882,13 @@ html[data-theme="dark"] [stroke="#555575" i]{stroke:#a3b3a8 !important}
 .friend-suggestion-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; color: var(--text); font-size: 13px; font-weight: 600; }
 .friend-suggestion button { flex: 0 0 auto; border: 0; border-radius: 999px; background: var(--green); color: #fff; padding: 6px 11px; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
 .friend-suggestion button:disabled { opacity: .6; }
+
+
+/* Swipe-feed pagination: visible only while the next metadata page is pending. */
+.ff-two-dots{display:flex;align-items:center;justify-content:center;gap:9px;height:30px;margin-bottom:10px}
+.ff-two-dots i{display:block;width:9px;height:9px;border-radius:50%;background:#10b981;animation:ff-dot-pulse .8s ease-in-out infinite alternate}
+.ff-two-dots i:nth-child(2){animation-delay:.35s}
+@keyframes ff-dot-pulse{from{opacity:.35;transform:scale(.72)}to{opacity:1;transform:scale(1)}}
+.ff-page-message{max-width:280px;color:rgba(255,255,255,.78);font-size:14px;line-height:1.5}
+.ff-page-retry{margin-top:14px;padding:9px 18px;border:1px solid rgba(16,185,129,.65);border-radius:22px;background:rgba(16,185,129,.15);color:#d8fbe8;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer}
+@media(prefers-reduced-motion:reduce){.ff-two-dots i{animation:none;opacity:.8}}
