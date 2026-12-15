@@ -7067,11 +7067,9 @@ function _renderMyVideos() {
   const currentUid = window._psAuth?.currentUser?.uid || '';
 
   // Show loading state
-  body.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text2);">
-    <div style="font-size:32px;margin-bottom:8px;">⏳</div>
-    <div>Loading your videos...</div>
-  </div>`;
-  body.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:10px;padding:14px;overflow-y:auto;flex:1;';
+  body.className = 'mv-grid';
+  body.innerHTML = `<div class="mv-loading"><div style="font-size:26px;margin-bottom:6px;">⏳</div>Loading your videos…</div>`;
+  body.style.cssText = '';
 
   // Load from Firebase posts collection (most accurate)
   const fsApi = window._psFs;
@@ -7120,17 +7118,81 @@ function _renderMyVideosList(body, myVids) {
   }
 
   body.innerHTML = myVids.map((v, idx) => `
-    <div class="mv-card" onclick="event.stopPropagation(); openMyVideoPlayer(${idx})">
+    <article class="mv-card" onclick="event.stopPropagation(); openMyVideoPlayer(${idx})">
+      <button class="mv-more-btn" aria-label="Video actions" title="Video actions" onclick="event.stopPropagation(); _psOpenMyVideoActions('${_h(String(v.id))}')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>
+      </button>
       ${v.thumbnail
-        ? `<img class="mv-thumb" src="${_h(v.thumbnail)}" alt="${_h(v.title)}"
-            onerror="this.style.display='none';this.nextSibling.style.display='flex'">
+        ? `<img class="mv-thumb" src="${_h(v.thumbnail)}" alt="${_h(v.title)}" loading="lazy"
+            onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
            <div class="mv-thumb-ph" style="display:none;">⚽</div>`
         : `<div class="mv-thumb-ph">⚽</div>`}
       <div class="mv-info">
         <div class="mv-vtitle">${_h(v.title)}</div>
-        <div class="mv-vdate">${v.date || ''}</div>
+        <div class="mv-meta"><span>${_h(v.date || '')}</span><span>♥ ${formatCount(psLikeCount(v))}</span><span>◌ ${formatCount(_psVideoCommentCount(v))}</span></div>
       </div>
-    </div>`).join('');
+    </article>`).join('');
+}
+
+function _psVideoCommentCount(v) {
+  const m = appState.videoMetrics[String(v.id)] || {};
+  return Number(m.comments || 0) + Number(m.commentCount || 0) || Number(v.comments || 0);
+}
+
+async function _psLoadVideoMetrics(videoId) {
+  const id = String(videoId);
+  if (appState.videoMetrics[id]) return appState.videoMetrics[id];
+  const { db, doc, getDoc } = window._psFs || {};
+  if (!db || !doc || !getDoc) return {};
+  try {
+    const snap = await getDoc(doc(db, 'videoMetrics', id));
+    appState.videoMetrics[id] = snap.exists() ? { id, ...snap.data() } : { id, likes: [] };
+    return appState.videoMetrics[id];
+  } catch (e) {
+    console.warn('[My Videos] metrics load failed:', e);
+    return {};
+  }
+}
+
+async function _psOpenMyVideoActions(videoId) {
+  const v = (window._mvCurrentList || []).find(x => String(x.id) === String(videoId)) || _psVideoById(videoId);
+  if (!v) return;
+  const metrics = await _psLoadVideoMetrics(videoId);
+  const likes = Array.isArray(metrics.likes) ? metrics.likes.length : Number(metrics.likeCount || 0);
+  const comments = Number(metrics.comments || 0) + Number(metrics.commentCount || 0) || Number(v.comments || 0);
+  const saved = savedHighlights.has(String(videoId));
+  _psOpenSheet([
+    { icon: '♥', label: 'Liked by', hint: `${formatCount(likes)} ${likes === 1 ? 'person' : 'people'}`, action: () => _psShowMyVideoLikers(videoId) },
+    { icon: '◌', label: 'Comments', hint: formatCount(comments), action: () => _psOpenMyVideoComments(videoId) },
+    { icon: '🔖', label: saved ? 'Remove from saved' : 'Add to saved', action: () => toggleSaveVideo(String(videoId)) },
+    { divider: true },
+    { icon: '•••', label: 'More video options', action: () => _ffOpenMore(String(videoId)) }
+  ], 'VIDEO ACTIVITY & ACTIONS');
+}
+
+async function _psShowMyVideoLikers(videoId) {
+  const metrics = await _psLoadVideoMetrics(videoId);
+  const ids = Array.isArray(metrics.likes) ? metrics.likes : [];
+  if (!ids.length) {
+    _psOpenSheet([{ icon: '♥', label: 'No likes yet' }], 'LIKED BY');
+    return;
+  }
+  const { db, doc, getDoc } = window._psFs || {};
+  const people = await Promise.all(ids.map(async uid => {
+    let profile = {};
+    if (db && doc && getDoc) {
+      try { const snap = await getDoc(doc(db, 'userProfiles', uid)); if (snap.exists()) profile = snap.data(); } catch (e) {}
+    }
+    return { uid, name: profile.name || profile.displayName || profile.handle || _psWho(uid, 'PitchSide fan') };
+  }));
+  _psOpenSheet(people.map(p => ({ icon: '👤', label: p.name, action: () => _ffOpenProfile(p.uid, p.name) })), `LIKED BY ${formatCount(ids.length)}`);
+}
+
+function _psOpenMyVideoComments(videoId) {
+  const idx = (window._mvCurrentList || []).findIndex(v => String(v.id) === String(videoId));
+  if (idx < 0) return;
+  openMyVideoPlayer(idx);
+  setTimeout(() => { if (typeof openComments === 'function') openComments(); }, 350);
 }
 
 function openMyVideoPlayer(idx) {
